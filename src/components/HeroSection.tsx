@@ -12,7 +12,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
   const shouldReduceMotion = useReducedMotion();
 
   return (
-    <section className="relative min-h-[540px] overflow-hidden bg-gradient-to-br from-[#B5DEFF] via-[#D6EEFF] to-[#EEF8FF] lg:min-h-[600px]">
+    <section className="hero-responsive relative overflow-hidden bg-gradient-to-br from-[#B5DEFF] via-[#D6EEFF] to-[#EEF8FF]">
       {!imgError && (
         <div className="pointer-events-none absolute inset-0">
           <img
@@ -20,7 +20,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
             alt="Kolam terpal bulat biru rangka wiremesh Kavana Terpal di halaman rumput hijau"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="h-full w-full object-cover object-[75%_65%] brightness-[0.99] contrast-[1.09] saturate-[1.22] lg:object-right-bottom"
+            className="photo-calibrated h-full w-full object-cover object-[72%_62%] lg:object-right-bottom"
           />
           <div
             aria-hidden="true"
@@ -44,7 +44,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
         className="pointer-events-none absolute left-1/3 bottom-12 h-64 w-96 rounded-full bg-radial from-[#0EA5E9]/20 via-[#BAE6FD]/10 to-transparent blur-3xl animate-water-caustic"
       />
 
-      <div className="relative z-10 mx-auto max-w-7xl px-4 pb-32 pt-28 sm:px-6 sm:pb-36 sm:pt-32 lg:px-8 lg:pb-40 lg:pt-36">
+      <div className="hero-inner-responsive safe-px relative z-10 mx-auto max-w-7xl">
         <div className="max-w-xl">
           <motion.h1
             initial={shouldReduceMotion ? false : { opacity: 0, y: 20 }}
@@ -52,7 +52,7 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
             transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
             className="water-title-flow font-extrabold tracking-[-0.03em] leading-[1.04] cursor-default select-none"
             style={{
-              fontSize: 'clamp(2.85rem, 5.2vw, 4.35rem)',
+              fontSize: 'clamp(2.25rem, 5.2vw, 4.35rem)',
               textWrap: 'balance',
             }}
           >
@@ -63,7 +63,8 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
             initial={shouldReduceMotion ? false : { opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.48, delay: 0.09, ease: [0.22, 1, 0.36, 1] }}
-            className="mt-2.5 inline-block font-editorial text-[1.65rem] leading-[1.2] tracking-[0.01em] text-[#093A73] sm:text-[2.1rem] text-water-interactive cursor-default"
+            className="mt-2.5 inline-block font-editorial leading-[1.2] tracking-[0.01em] text-[#093A73] text-water-interactive cursor-default"
+            style={{ fontSize: 'clamp(1.35rem, 2.5vw, 2.1rem)' }}
           >
             Kualitas Terbaik untuk Kolam Anda
           </motion.p>
@@ -72,7 +73,8 @@ export function HeroSection({ onNavigate }: HeroSectionProps) {
             initial={shouldReduceMotion ? false : { opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.48, delay: 0.17, ease: [0.22, 1, 0.36, 1] }}
-            className="copy-water-hover mt-3.5 max-w-md font-sans text-base font-normal leading-relaxed text-[#0E3663] sm:text-[1.0625rem]"
+            className="copy-water-hover mt-3 max-w-md font-sans font-normal leading-relaxed text-[#0E3663]"
+            style={{ fontSize: 'clamp(0.95rem, 0.45vw + 0.85rem, 1.0625rem)' }}
           >
             Dengan bahan pilihan dan pengerjaan rapi, kolam lebih kuat dan awet.
           </motion.p>

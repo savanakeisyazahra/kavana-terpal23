@@ -8,17 +8,45 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: light;
+    --img-contrast: 1.03;
+    --img-saturate: 1.05;
+    --img-brightness: 1;
+  }
+
   html {
     font-family: var(--font-sans);
+    font-size: clamp(14.5px, 0.25vw + 13.8px, 16px);
     font-weight: 400;
     scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   body {
     font-family: var(--font-sans);
     font-weight: 400;
+    overflow-x: clip;
+    background-color: #ffffff;
+    color: #062a56;
+  }
+
+  img {
+    max-width: 100%;
+    image-rendering: auto;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
   }
 
   h1, .font-title {
@@ -33,6 +61,102 @@
     font-family: var(--font-editorial);
     font-style: italic;
     font-weight: 600;
+  }
+}
+
+/* Kalibrasi warna foto otomatis agar nyaman di mata di layar laptop, HP IPS maupun OLED/P3 */
+.photo-calibrated {
+  filter: brightness(var(--img-brightness)) contrast(var(--img-contrast)) saturate(var(--img-saturate));
+}
+
+@media (color-gamut: p3) {
+  :root {
+    --img-contrast: 1.02;
+    --img-saturate: 0.96;
+    --img-brightness: 0.99;
+  }
+}
+
+/* Area aman (notch / kamera depan / gesture bar) saat HP berdiri maupun diputar miring */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-px {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .safe-px {
+    padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+
+@media (min-width: 1024px) {
+  .safe-px {
+    padding-left: max(2rem, env(safe-area-inset-left, 0px));
+    padding-right: max(2rem, env(safe-area-inset-right, 0px));
+  }
+}
+
+/* Tinggi & ruang Hero adaptif untuk semua layar termasuk rotasi HP mendatar */
+.hero-responsive {
+  min-height: clamp(460px, 76svh, 640px);
+}
+
+.hero-inner-responsive {
+  padding-top: clamp(6rem, 11vh, 9rem);
+  padding-bottom: clamp(6.5rem, 14vh, 10rem);
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .header-bar-responsive {
+    padding-top: 0.45rem !important;
+    padding-bottom: 0.45rem !important;
+  }
+
+  .hero-responsive {
+    min-height: 310px;
+  }
+
+  .hero-inner-responsive {
+    padding-top: 4.5rem !important;
+    padding-bottom: 4.25rem !important;
+  }
+}
+
+/* Stabilkan sentuhan di layar HP / tablet (tanpa goyang hover) */
+@media (hover: none) and (pointer: coarse) {
+  .copy-water-hover:hover,
+  .water-heading-sharp:hover,
+  .water-title-flow:hover,
+  .text-water-interactive:hover,
+  .nav-water-link:hover,
+  .btn-water:hover {
+    transform: none;
+    filter: none;
+  }
+}
+
+/* Tingkatkan keterbacaan tulisan saat mode kontras tinggi / di bawah terik matahari */
+@media (prefers-contrast: more) {
+  .water-title-flow,
+  .water-heading-sharp {
+    background: none !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+    color: #031c3d !important;
+    animation: none !important;
+  }
+
+  .photo-calibrated {
+    filter: contrast(1.08) saturate(0.95);
   }
 }
 

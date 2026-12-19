@@ -154,7 +154,7 @@ export default function App() {
   const clearCart = () => setCartItems([]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-white text-[#062A56]">
+    <div className="flex min-h-dvh flex-col bg-white text-[#062A56] overflow-x-clip">
       <Header activePage={activePage} onNavigate={navigateTo} />
 
       <main className="flex-1 overflow-x-clip">

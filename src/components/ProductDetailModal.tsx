@@ -154,7 +154,7 @@ export function ProductDetailModal({
                   alt={product.imageAlt}
                   referrerPolicy="no-referrer"
                   onError={() => setImgError(true)}
-                  className="h-full w-full object-cover contrast-[1.06] saturate-[1.12]"
+                  className="photo-calibrated h-full w-full object-cover"
                 />
               ) : (
                 <div className="flex h-full min-h-[220px] items-center justify-center p-6 text-center">

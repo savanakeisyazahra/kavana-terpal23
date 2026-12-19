@@ -44,7 +44,7 @@ export function Footer({ onNavigate }: FooterProps) {
         </svg>
       </div>
 
-      <div className="relative z-10 mx-auto max-w-7xl px-4 pb-12 pt-10 sm:px-6 lg:px-8">
+      <div className="safe-px safe-pb relative z-10 mx-auto max-w-7xl pb-12 pt-10">
         <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
           <div>
             <div className="flex items-center gap-3">

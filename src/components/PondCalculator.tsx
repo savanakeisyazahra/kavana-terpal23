@@ -677,7 +677,7 @@ export function PondCalculator({
                     src={previewPhoto.src}
                     alt={previewPhoto.alt}
                     referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover contrast-[1.05] saturate-[1.1]"
+                    className="photo-calibrated h-full w-full object-cover"
                   />
                 </div>
               </div>

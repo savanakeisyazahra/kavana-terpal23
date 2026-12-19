@@ -1,16 +1,24 @@
 import {
   AlertCircle,
+  Archive,
   Calendar,
-  Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
+  Download,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
   Headset,
   MapPin,
   MessageCircle,
+  Package,
   PackageX,
   Phone,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
@@ -20,29 +28,89 @@ import {
   UserCheck,
   Wrench,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ComplaintTicketStatus,
+  exportTicketsToExcelXlsx,
+  exportTicketsToJsonBackup,
+  exportTicketsToPdf,
+  exportTicketsToTxt,
+  exportTicketsToWordDoc,
+  parseTicketsFromJsonBackup,
+} from '../utils/complaintExport';
+import {
+  BulatPackage,
+  CENTRAL_DRAIN_PRICE,
   INSTAGRAM_HANDLE,
   INSTAGRAM_URL,
+  MATERIAL_SPECS,
+  PRODUCTS,
+  PondShape,
+  ROUND_FULLSET_PRESETS,
   TIKTOK_HANDLE,
   TIKTOK_URL,
   WHATSAPP_DISPLAY,
   WHATSAPP_NUMBER,
   WHATSAPP_URL,
   WORKSHOP_ADDRESS,
+  calculatePondEstimate,
+  formatRupiah,
 } from '../data/catalog';
 
 type ContactTab = 'komplain' | 'konsultasi';
 type ComplaintCategoryId = 'produk' | 'kelengkapan' | 'pelayanan' | 'pengiriman' | 'lainnya';
+type PickerFilterCategory =
+  | 'Semua'
+  | 'Kolam Bulat'
+  | 'Kolam Kotak'
+  | 'Terpal Lembaran'
+  | 'Rangka & Layanan';
 
-interface UploadedProofPhoto {
+type ProductConfigKind = 'bulat' | 'kotak' | 'lembaran' | 'komponen' | 'layanan';
+
+interface SizePresetOption {
+  id: string;
+  label: string;
+  diameter?: number;
+  length?: number;
+  width?: number;
+  height?: number;
+  isCustom?: boolean;
+}
+
+interface ComplaintProductItem {
   id: string;
   name: string;
-  sizeLabel: string;
-  dataUrl: string;
+  category: Exclude<PickerFilterCategory, 'Semua'>;
+  subtitle: string;
+  priceLabel: string;
+  image: string;
+  configKind: ProductConfigKind;
+  bulatPackage?: BulatPackage;
+  shape?: PondShape;
+  defaultSizeId: string;
+  defaultMaterialId?: string;
+  allowedMaterialIds?: string[];
+  fixedPrice?: number;
+}
+
+interface SelectedItemConfig {
+  sizeId: string;
+  materialId?: string;
+  customSizeText?: string;
+}
+
+interface SubmittedComplaintProduct {
+  id: string;
+  name: string;
+  category: string;
+  priceLabel: string;
+  image: string;
+  selectedSize?: string;
+  selectedMaterial?: string;
+  estimatedPrice?: number;
 }
 
 interface SubmittedComplaintTicket {
@@ -54,13 +122,15 @@ interface SubmittedComplaintTicket {
   reason: string;
   resolution: string;
   productName: string;
+  selectedProducts?: SubmittedComplaintProduct[];
+  estimatedTotal?: number;
   rating: number;
+  status?: ComplaintTicketStatus;
   customerName: string;
   customerPhone: string;
   customerAddress: string;
   receiptCode: string;
   detail: string;
-  photos: UploadedProofPhoto[];
   whatsappText: string;
 }
 
@@ -134,16 +204,335 @@ const REASONS_BY_CATEGORY: Record<ComplaintCategoryId, string[]> = {
   ],
 };
 
-const PRODUCT_OPTIONS = [
-  'Kolam Bulat Semikaret Full Set Wiremesh',
-  'Kolam Bulat Orchid Full Set Wiremesh',
-  'Kolam Bulat Tanpa Rangka + Karpet Talang',
-  'Kolam Bulat Saja (Terpal Kolam Bulat)',
-  'Kolam Terpal Kotak (A12 / A15 / A20 / Semikaret / Orchid)',
-  'Terpal Lembaran Press Custom & Penutup',
-  'Rangka Wiremesh / Karpet Talang / Central Drain',
-  'Pelayanan Admin / Jasa Pemasangan / Pengiriman',
-] as const;
+const PICKER_CATEGORIES: PickerFilterCategory[] = [
+  'Semua',
+  'Kolam Bulat',
+  'Kolam Kotak',
+  'Terpal Lembaran',
+  'Rangka & Layanan',
+];
+
+function formatCompactAmount(amount: number): string {
+  if (amount >= 1000000) {
+    const jt = amount / 1000000;
+    const text = Number.isInteger(jt)
+      ? String(jt)
+      : jt.toFixed(2).replace(/\.?0+$/, '').replace('.', ',');
+    return `${text} jt`;
+  }
+  if (amount >= 1000) {
+    const rb = amount / 1000;
+    const text = Number.isInteger(rb)
+      ? String(rb)
+      : rb.toFixed(1).replace(/\.0$/, '').replace('.', ',');
+    return `${text} rb`;
+  }
+  return String(amount);
+}
+
+function formatPriceRange(min: number, max: number, suffix = ''): string {
+  if (min >= max) return `${formatRupiah(min)}${suffix}`;
+  return `Rp ${formatCompactAmount(min)} – ${formatCompactAmount(max)}${suffix}`;
+}
+
+function getCatalogPriceRange(productId: string, fallback: string): string {
+  const found = PRODUCTS.find((p) => p.id === productId);
+  if (!found || found.variants.length === 0) return fallback;
+  const prices = found.variants.map((v) => v.price);
+  return formatPriceRange(Math.min(...prices), Math.max(...prices));
+}
+
+function getRoundPriceRange(bulatPackage: BulatPackage, materialId: string): string {
+  const prices = ROUND_FULLSET_PRESETS.map(
+    (p) =>
+      calculatePondEstimate({
+        shape: 'bulat',
+        bulatPackage,
+        diameter: p.diameter,
+        height: p.height,
+        materialId,
+        includeDrain: bulatPackage !== 'terpal-saja',
+      }).totalPrice
+  );
+  return formatPriceRange(Math.min(...prices), Math.max(...prices));
+}
+
+const BULAT_SIZE_OPTIONS: SizePresetOption[] = [
+  ...ROUND_FULLSET_PRESETS.map((p) => ({
+    id: p.code.toLowerCase().replace(/[^a-z0-9]/g, ''),
+    label: p.label,
+    diameter: p.diameter,
+    height: p.height,
+  })),
+  { id: 'custom', label: 'Ukuran Custom Lainnya', isCustom: true },
+];
+
+const KOTAK_SIZE_OPTIONS: SizePresetOption[] = [
+  { id: '2x1x05', label: '2m × 1m × T 0.5m', length: 2, width: 1, height: 0.5 },
+  { id: '2x1x1', label: '2m × 1m × T 1.0m', length: 2, width: 1, height: 1.0 },
+  { id: '2x3x1', label: '2m × 3m × T 1.0m', length: 2, width: 3, height: 1.0 },
+  { id: '3x2x1', label: '3m × 2m × T 1.0m', length: 3, width: 2, height: 1.0 },
+  { id: '3x4x1', label: '3m × 4m × T 1.0m', length: 3, width: 4, height: 1.0 },
+  { id: '4x2x1', label: '4m × 2m × T 1.0m', length: 4, width: 2, height: 1.0 },
+  { id: 'custom', label: 'Ukuran Custom Lainnya', isCustom: true },
+];
+
+const LEMBARAN_SIZE_OPTIONS: SizePresetOption[] = [
+  { id: '3x4', label: '3m × 4m (12 m²)', length: 3, width: 4 },
+  { id: '4x5', label: '4m × 5m (20 m²)', length: 4, width: 5 },
+  { id: '4x6', label: '4m × 6m (24 m²)', length: 4, width: 6 },
+  { id: '5x6', label: '5m × 6m (30 m²)', length: 5, width: 6 },
+  { id: '6x8', label: '6m × 8m (48 m²)', length: 6, width: 8 },
+  { id: 'custom', label: 'Ukuran Custom Lainnya', isCustom: true },
+];
+
+const KOMPONEN_SIZE_OPTIONS: SizePresetOption[] = [
+  ...ROUND_FULLSET_PRESETS.map((p) => ({
+    id: p.code.toLowerCase().replace(/[^a-z0-9]/g, ''),
+    label: `Kolam Bulat ${p.label}`,
+  })),
+  { id: 'kotak-custom', label: 'Kolam Kotak Custom' },
+  { id: 'custom', label: 'Ukuran / Tipe Lainnya', isCustom: true },
+];
+
+const LAYANAN_TYPE_OPTIONS: SizePresetOption[] = [
+  { id: 'respon-admin', label: 'Respon Admin & Pencatatan CS' },
+  { id: 'pasang-lokasi', label: 'Pemasangan di Lokasi' },
+  { id: 'cod-solo', label: 'Pengiriman COD Solo Raya' },
+  { id: 'kargo-luar', label: 'Pengiriman Kargo Luar Kota' },
+  { id: 'custom', label: 'Keperluan Layanan Lainnya', isCustom: true },
+];
+
+function getSizeOptionsForItem(item: ComplaintProductItem): SizePresetOption[] {
+  switch (item.configKind) {
+    case 'bulat':
+      return BULAT_SIZE_OPTIONS;
+    case 'kotak':
+      return KOTAK_SIZE_OPTIONS;
+    case 'lembaran':
+      return LEMBARAN_SIZE_OPTIONS;
+    case 'komponen':
+      return KOMPONEN_SIZE_OPTIONS;
+    case 'layanan':
+      return LAYANAN_TYPE_OPTIONS;
+  }
+}
+
+function getDefaultConfigForItem(item: ComplaintProductItem): SelectedItemConfig {
+  return {
+    sizeId: item.defaultSizeId,
+    materialId: item.defaultMaterialId,
+    customSizeText: '',
+  };
+}
+
+function evaluateSelectedItem(
+  item: ComplaintProductItem,
+  config: SelectedItemConfig
+): SubmittedComplaintProduct {
+  const sizeOptions = getSizeOptionsForItem(item);
+  const sizeOpt = sizeOptions.find((opt) => opt.id === config.sizeId) ?? sizeOptions[0];
+  const material = config.materialId
+    ? MATERIAL_SPECS.find((m) => m.id === config.materialId)
+    : undefined;
+
+  const selectedSize = sizeOpt.isCustom
+    ? config.customSizeText?.trim()
+      ? `Custom: ${config.customSizeText.trim()}`
+      : sizeOpt.label
+    : sizeOpt.label;
+
+  let estimatedPrice: number | undefined = item.fixedPrice;
+  if (
+    !sizeOpt.isCustom &&
+    (item.configKind === 'bulat' || item.configKind === 'kotak' || item.configKind === 'lembaran')
+  ) {
+    const est = calculatePondEstimate({
+      shape: item.shape ?? item.configKind,
+      bulatPackage: item.bulatPackage,
+      diameter: sizeOpt.diameter,
+      length: sizeOpt.length,
+      width: sizeOpt.width,
+      height: sizeOpt.height,
+      materialId: material?.id ?? item.defaultMaterialId ?? 'a12',
+      includeDrain: item.configKind === 'bulat' ? item.bulatPackage !== 'terpal-saja' : false,
+    });
+    estimatedPrice = est.totalPrice;
+  }
+
+  return {
+    id: item.id,
+    name: item.name,
+    category: item.category,
+    priceLabel: item.priceLabel,
+    image: item.image,
+    selectedSize,
+    selectedMaterial: material ? `${material.shortName} (${formatRupiah(material.pricePerSqm)}/m²)` : undefined,
+    estimatedPrice,
+  };
+}
+
+const COMPLAINT_PRODUCT_ITEMS: ComplaintProductItem[] = [
+  {
+    id: 'bulat-semikaret-fullset',
+    name: 'Kolam Bulat Semikaret Full Set',
+    category: 'Kolam Bulat',
+    subtitle: 'D1 t50 – D5 · Rangka + Talang + Drain',
+    priceLabel: getCatalogPriceRange('kolam-bulat-semikaret-fullset', 'Rp 300 rb – 2,2 jt'),
+    image: '/src/assets/images/kolam_bulat_fullset_1796222956173.jpg',
+    configKind: 'bulat',
+    shape: 'bulat',
+    bulatPackage: 'fullset',
+    defaultSizeId: 'd2',
+    defaultMaterialId: 'semikaret',
+    allowedMaterialIds: ['semikaret', 'orchid'],
+  },
+  {
+    id: 'bulat-orchid-fullset',
+    name: 'Kolam Bulat Orchid Full Set',
+    category: 'Kolam Bulat',
+    subtitle: 'D1 t50 – D5 · Grade Tertinggi 0,50 mm',
+    priceLabel: getCatalogPriceRange('kolam-bulat-orchid-fullset', 'Rp 305 rb – 2,25 jt'),
+    image: '/src/assets/images/product_kolam_bulat_orchid_1796187631801.jpg',
+    configKind: 'bulat',
+    shape: 'bulat',
+    bulatPackage: 'fullset',
+    defaultSizeId: 'd2',
+    defaultMaterialId: 'orchid',
+    allowedMaterialIds: ['orchid', 'semikaret'],
+  },
+  {
+    id: 'bulat-tanpa-rangka-talang',
+    name: 'Bulat Tanpa Rangka + Talang',
+    category: 'Kolam Bulat',
+    subtitle: 'D1 t50 – D5 · Bahan A12–Orchid',
+    priceLabel: getCatalogPriceRange('kolam-bulat-tanpa-rangka-talang', 'Rp 230 rb – 1,8 jt'),
+    image: '/src/assets/images/kolam_bulat_talang_1796224338592.jpg',
+    configKind: 'bulat',
+    shape: 'bulat',
+    bulatPackage: 'tanpa-rangka',
+    defaultSizeId: 'd2',
+    defaultMaterialId: 'semikaret',
+    allowedMaterialIds: ['a12', 'a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'bulat-saja-oren-biru',
+    name: 'Terpal Bulat Saja (Oren–Biru)',
+    category: 'Kolam Bulat',
+    subtitle: 'D1 t50 – D5 · Bahan A12 / A15 / PVC',
+    priceLabel: getCatalogPriceRange('kolam-bulat-terpal-saja', 'Rp 35 rb – 1,2 jt'),
+    image: '/src/assets/images/kolam_bulat_oren_1796224340860.jpg',
+    configKind: 'bulat',
+    shape: 'bulat',
+    bulatPackage: 'terpal-saja',
+    defaultSizeId: 'd2',
+    defaultMaterialId: 'a12',
+    allowedMaterialIds: ['a12', 'a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'bulat-saja-hijau-a20',
+    name: 'Terpal Bulat Saja (Hijau A20)',
+    category: 'Kolam Bulat',
+    subtitle: 'D1 t50 – D5 · Tebal Anti-UV Ganda',
+    priceLabel: getRoundPriceRange('terpal-saja', 'a20'),
+    image: '/src/assets/images/kolam_bulat_hijau_1796224341501.jpg',
+    configKind: 'bulat',
+    shape: 'bulat',
+    bulatPackage: 'terpal-saja',
+    defaultSizeId: 'd2',
+    defaultMaterialId: 'a20',
+    allowedMaterialIds: ['a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'kotak-oren-biru-a12',
+    name: 'Kolam Kotak Oren–Biru (A5–A12)',
+    category: 'Kolam Kotak',
+    subtitle: 'Pilihan hemat untuk bibit & pekarangan',
+    priceLabel: formatPriceRange(
+      calculatePondEstimate({ shape: 'kotak', length: 2, width: 1, height: 0.5, materialId: 'a5' }).totalPrice,
+      calculatePondEstimate({ shape: 'kotak', length: 4, width: 2, height: 1.0, materialId: 'a12' }).totalPrice
+    ),
+    image: '/src/assets/images/kotak_oren_biru_1796225802906.jpg',
+    configKind: 'kotak',
+    shape: 'kotak',
+    defaultSizeId: '2x1x05',
+    defaultMaterialId: 'a12',
+    allowedMaterialIds: ['a5', 'a8', 'a12', 'a15'],
+  },
+  {
+    id: 'kotak-a15-orchid',
+    name: 'Kolam Kotak (A15 – Orchid)',
+    category: 'Kolam Kotak',
+    subtitle: 'Ukuran 2×1 – 4×2m · Custom P×L×T',
+    priceLabel: getCatalogPriceRange('kolam-kotak-terpal', 'Rp 62 rb – 605 rb'),
+    image: '/src/assets/images/product_kolam_kotak_terpal_1796187632421.jpg',
+    configKind: 'kotak',
+    shape: 'kotak',
+    defaultSizeId: '3x2x1',
+    defaultMaterialId: 'a20',
+    allowedMaterialIds: ['a12', 'a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'lembaran-hijau-a20',
+    name: 'Terpal Lembaran Hijau (A20)',
+    category: 'Terpal Lembaran',
+    subtitle: 'Potong & press custom · Rp 13.500/m²',
+    priceLabel: formatPriceRange(
+      calculatePondEstimate({ shape: 'lembaran', length: 3, width: 4, materialId: 'a20' }).totalPrice,
+      calculatePondEstimate({ shape: 'lembaran', length: 6, width: 8, materialId: 'a20' }).totalPrice
+    ),
+    image: '/assets/aistudio/lembaran_d61b900d.jpeg',
+    configKind: 'lembaran',
+    shape: 'lembaran',
+    defaultSizeId: '4x6',
+    defaultMaterialId: 'a20',
+    allowedMaterialIds: ['a12', 'a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'lembaran-custom-roll',
+    name: 'Terpal Lembaran Custom / Roll',
+    category: 'Terpal Lembaran',
+    subtitle: 'Bahan A5 – Orchid · Rp 9,5–28 rb/m²',
+    priceLabel: getCatalogPriceRange('terpal-lembaran-custom', 'Rp 138 rb – 672 rb'),
+    image: '/src/assets/images/product_terpal_lembaran_roll_1796187632520.jpg',
+    configKind: 'lembaran',
+    shape: 'lembaran',
+    defaultSizeId: '4x6',
+    defaultMaterialId: 'a12',
+    allowedMaterialIds: ['a5', 'a8', 'a12', 'a15', 'a20', 'semikaret', 'orchid'],
+  },
+  {
+    id: 'rangka-wiremesh-talang',
+    name: 'Rangka Wiremesh & Karpet Talang',
+    category: 'Rangka & Layanan',
+    subtitle: 'Kelengkapan dinding & rangka kolam',
+    priceLabel: 'Sesuai ukuran kolam',
+    image: '/src/assets/images/proses_pasang_rangka_wiremesh_1796887961365.jpg',
+    configKind: 'komponen',
+    defaultSizeId: 'd2',
+  },
+  {
+    id: 'sambungan-press-drain',
+    name: 'Sambungan Press / Central Drain',
+    category: 'Rangka & Layanan',
+    subtitle: 'Klaim garansi press & saluran drain',
+    priceLabel: `Drain ${formatRupiah(CENTRAL_DRAIN_PRICE)}`,
+    image: '/src/assets/images/proses_press_pemanas_terpal_1796887960175.jpg',
+    configKind: 'komponen',
+    defaultSizeId: 'd2',
+    fixedPrice: CENTRAL_DRAIN_PRICE,
+  },
+  {
+    id: 'layanan-pasang-kirim',
+    name: 'Pelayanan Admin, Pasang & Kirim',
+    category: 'Rangka & Layanan',
+    subtitle: 'Kendala CS, pemasangan, COD & kargo',
+    priceLabel: 'Layanan & Pengiriman',
+    image: '/src/assets/images/proses_isi_air_kolam_siap_1796887960134.jpg',
+    configKind: 'layanan',
+    defaultSizeId: 'respon-admin',
+  },
+];
 
 const RESOLUTION_OPTIONS = [
   'Service / Perbaikan Garansi Workshop',
@@ -153,7 +542,6 @@ const RESOLUTION_OPTIONS = [
   'Evaluasi Pelayanan & Tindak Lanjut CS',
 ] as const;
 
-const MAX_PHOTOS = 4;
 const TICKETS_STORAGE_KEY = 'kavana_cs_tickets_v1';
 
 function getTodayIsoDate(): string {
@@ -176,73 +564,11 @@ function formatReadableDate(iso: string): string {
   });
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function compressImageToDataUrl(file: File): Promise<UploadedProofPhoto> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-    reader.onload = () => {
-      const rawUrl = String(reader.result ?? '');
-      const img = new Image();
-      img.onload = () => {
-        const maxSide = 880;
-        let targetW = img.width;
-        let targetH = img.height;
-        if (targetW > maxSide || targetH > maxSide) {
-          if (targetW >= targetH) {
-            targetH = Math.round((targetH * maxSide) / targetW);
-            targetW = maxSide;
-          } else {
-            targetW = Math.round((targetW * maxSide) / targetH);
-            targetH = maxSide;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            name: file.name,
-            sizeLabel: formatFileSize(file.size),
-            dataUrl: rawUrl,
-          });
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.78);
-        resolve({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          name: file.name,
-          sizeLabel: formatFileSize(file.size),
-          dataUrl: compressedUrl,
-        });
-      };
-      img.onerror = () => {
-        resolve({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          name: file.name,
-          sizeLabel: formatFileSize(file.size),
-          dataUrl: rawUrl,
-        });
-      };
-      img.src = rawUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 export function ContactPage() {
   const [activeTab, setActiveTab] = useState<ContactTab>('komplain');
   const shouldReduceMotion = useReducedMotion();
 
-  // State Pusat Komplain Pelanggan ala Shopee
+  // State Pusat Komplain Pelanggan Praktis (Checklist Produk Bergambar)
   const [complaintCategory, setComplaintCategory] = useState<ComplaintCategoryId>('produk');
   const [complaintReason, setComplaintReason] = useState<string>(REASONS_BY_CATEGORY.produk[0]);
   const [resolutionType, setResolutionType] = useState<string>(RESOLUTION_OPTIONS[0]);
@@ -252,13 +578,11 @@ export function ContactPage() {
   const [complainantPhone, setComplainantPhone] = useState('');
   const [complainantAddress, setComplainantAddress] = useState('');
   const [receiptCode, setReceiptCode] = useState('');
-  const [complaintProduct, setComplaintProduct] = useState<string>(PRODUCT_OPTIONS[0]);
+  const [pickerCategory, setPickerCategory] = useState<PickerFilterCategory>('Semua');
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [selectedConfigs, setSelectedConfigs] = useState<Record<string, SelectedItemConfig>>({});
   const [serviceRating, setServiceRating] = useState<number>(0);
   const [complaintDetail, setComplaintDetail] = useState('');
-  const [proofPhotos, setProofPhotos] = useState<UploadedProofPhoto[]>([]);
-  const [photoError, setPhotoError] = useState('');
-  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
-  const [lightboxPhoto, setLightboxPhoto] = useState<UploadedProofPhoto | null>(null);
   const [complaintError, setComplaintError] = useState('');
   const [submittedTicket, setSubmittedTicket] = useState<SubmittedComplaintTicket | null>(null);
   const [copiedTicketText, setCopiedTicketText] = useState(false);
@@ -270,8 +594,17 @@ export function ContactPage() {
       return [];
     }
   });
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [archiveSearch, setArchiveSearch] = useState('');
+  const [archiveCategoryFilter, setArchiveCategoryFilter] = useState<string>('Semua');
+  const [expandedTicketCode, setExpandedTicketCode] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+  const [isExportingDoc, setIsExportingDoc] = useState<string | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // State Formulir Konsultasi Pemesanan Cepat
   const [name, setName] = useState('');
@@ -283,80 +616,198 @@ export function ContactPage() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(ticketHistory.slice(0, 5)));
+      window.localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(ticketHistory.slice(0, 200)));
     } catch {
       // Ignore storage quota errors cleanly
     }
   }, [ticketHistory]);
 
-  useEffect(() => {
-    if (!lightboxPhoto) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLightboxPhoto(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxPhoto]);
+  const showArchiveNotice = (type: 'success' | 'error', text: string) => {
+    setArchiveNotice({ type, text });
+    window.setTimeout(() => {
+      setArchiveNotice((current) => (current?.text === text ? null : current));
+    }, 3600);
+  };
+
+  const filteredTicketHistory = useMemo(() => {
+    const keyword = archiveSearch.trim().toLowerCase();
+    return ticketHistory.filter((item) => {
+      if (archiveCategoryFilter !== 'Semua' && item.categoryLabel !== archiveCategoryFilter) {
+        return false;
+      }
+      if (!keyword) return true;
+      return (
+        item.ticketCode.toLowerCase().includes(keyword) ||
+        item.customerName.toLowerCase().includes(keyword) ||
+        item.productName.toLowerCase().includes(keyword) ||
+        item.detail.toLowerCase().includes(keyword) ||
+        item.reason.toLowerCase().includes(keyword)
+      );
+    });
+  }, [ticketHistory, archiveSearch, archiveCategoryFilter]);
+
+  const archiveSummary = useMemo(() => {
+    const total = ticketHistory.length;
+    const pending = ticketHistory.filter((t) => (t.status ?? 'Menunggu') === 'Menunggu').length;
+    const processing = ticketHistory.filter((t) => t.status === 'Diproses').length;
+    const done = ticketHistory.filter((t) => t.status === 'Selesai').length;
+    const rated = ticketHistory.filter((t) => t.rating > 0);
+    const avgRating =
+      rated.length > 0
+        ? (rated.reduce((sum, t) => sum + t.rating, 0) / rated.length).toFixed(1)
+        : '-';
+    return { total, pending, processing, done, avgRating, ratedCount: rated.length };
+  }, [ticketHistory]);
+
+  const handleUpdateTicketStatus = (ticketCode: string, nextStatus: ComplaintTicketStatus) => {
+    setTicketHistory((prev) =>
+      prev.map((item) => (item.ticketCode === ticketCode ? { ...item, status: nextStatus } : item))
+    );
+    setSubmittedTicket((prev) =>
+      prev && prev.ticketCode === ticketCode ? { ...prev, status: nextStatus } : prev
+    );
+  };
+
+  const handleDeleteTicket = (ticketCode: string) => {
+    setTicketHistory((prev) => prev.filter((item) => item.ticketCode !== ticketCode));
+    setSubmittedTicket((prev) => (prev && prev.ticketCode === ticketCode ? null : prev));
+    setConfirmDeleteCode(null);
+    showArchiveNotice('success', `Tiket #${ticketCode} dihapus dari riwayat.`);
+  };
+
+  const handleExportDocument = async (
+    format: 'xlsx' | 'pdf' | 'doc' | 'txt' | 'json',
+    ticketsToExport: SubmittedComplaintTicket[],
+    prefix?: string
+  ) => {
+    if (ticketsToExport.length === 0) {
+      showArchiveNotice('error', 'Belum ada data komplain yang bisa diunduh.');
+      return;
+    }
+    setIsExportingDoc(format);
+    try {
+      if (format === 'xlsx') {
+        exportTicketsToExcelXlsx(ticketsToExport, prefix);
+        showArchiveNotice('success', 'File Excel (.xlsx) lengkap 3 sheet berhasil diunduh.');
+      } else if (format === 'pdf') {
+        await exportTicketsToPdf(ticketsToExport, prefix);
+        showArchiveNotice('success', 'File PDF (.pdf) bergambar berhasil diunduh.');
+      } else if (format === 'txt') {
+        exportTicketsToTxt(ticketsToExport, prefix);
+        showArchiveNotice('success', 'Dokumen ringkasan teks (.txt) berhasil diunduh.');
+      } else if (format === 'json') {
+        exportTicketsToJsonBackup(ticketsToExport, prefix);
+        showArchiveNotice('success', 'File cadangan arsip (.json) berhasil disimpan.');
+      } else {
+        await exportTicketsToWordDoc(ticketsToExport, prefix);
+        showArchiveNotice('success', 'Dokumen Word bergambar (.doc) berhasil diunduh.');
+      }
+    } catch {
+      showArchiveNotice('error', 'Gagal menyiapkan dokumen unduhan. Silakan coba lagi.');
+    } finally {
+      setIsExportingDoc(null);
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const restored = parseTicketsFromJsonBackup(text);
+      if (restored.length === 0) {
+        showArchiveNotice('error', 'File cadangan kosong atau tidak sesuai format.');
+        return;
+      }
+      setTicketHistory((prev) => {
+        const mergedMap = new Map<string, SubmittedComplaintTicket>();
+        for (const item of [...restored, ...prev]) {
+          mergedMap.set(item.ticketCode, { ...item, status: item.status ?? 'Menunggu' });
+        }
+        return Array.from(mergedMap.values()).slice(0, 200);
+      });
+      showArchiveNotice('success', `${restored.length} data arsip berhasil dipulihkan ke web.`);
+    } catch {
+      showArchiveNotice('error', 'File cadangan tidak dapat dibaca. Pastikan memilih file .json arsip.');
+    }
+  };
+
+  const filteredPickerItems = useMemo(() => {
+    if (pickerCategory === 'Semua') return COMPLAINT_PRODUCT_ITEMS;
+    return COMPLAINT_PRODUCT_ITEMS.filter((item) => item.category === pickerCategory);
+  }, [pickerCategory]);
+
+  const selectedProductItems = useMemo(
+    () => COMPLAINT_PRODUCT_ITEMS.filter((item) => selectedProductIds.includes(item.id)),
+    [selectedProductIds]
+  );
+
+  const evaluatedSelectedProducts = useMemo(
+    () =>
+      selectedProductItems.map((item) =>
+        evaluateSelectedItem(item, selectedConfigs[item.id] ?? getDefaultConfigForItem(item))
+      ),
+    [selectedProductItems, selectedConfigs]
+  );
+
+  const selectedEstimatedTotal = useMemo(
+    () => evaluatedSelectedProducts.reduce((sum, item) => sum + (item.estimatedPrice ?? 0), 0),
+    [evaluatedSelectedProducts]
+  );
+
+  const toggleProductSelection = (productId: string) => {
+    setSelectedProductIds((prev) => {
+      if (prev.includes(productId)) {
+        return prev.filter((id) => id !== productId);
+      }
+      const itemDef = COMPLAINT_PRODUCT_ITEMS.find((p) => p.id === productId);
+      if (itemDef) {
+        setSelectedConfigs((cfgPrev) =>
+          cfgPrev[productId]
+            ? cfgPrev
+            : { ...cfgPrev, [productId]: getDefaultConfigForItem(itemDef) }
+        );
+      }
+      return [...prev, productId];
+    });
+  };
+
+  const updateSelectedConfig = (productId: string, patch: Partial<SelectedItemConfig>) => {
+    const itemDef = COMPLAINT_PRODUCT_ITEMS.find((p) => p.id === productId);
+    if (!itemDef) return;
+    setSelectedConfigs((prev) => ({
+      ...prev,
+      [productId]: {
+        ...(prev[productId] ?? getDefaultConfigForItem(itemDef)),
+        ...patch,
+      },
+    }));
+  };
+
+  const clearAllSelectedProducts = () => {
+    setSelectedProductIds([]);
+    setSelectedConfigs({});
+  };
 
   const handleCategoryChange = (catId: ComplaintCategoryId) => {
     setComplaintCategory(catId);
     setComplaintReason(REASONS_BY_CATEGORY[catId][0]);
-    if (catId === 'pelayanan' || catId === 'pengiriman') {
-      setComplaintProduct('Pelayanan Admin / Jasa Pemasangan / Pengiriman');
-    } else if (complaintProduct === 'Pelayanan Admin / Jasa Pemasangan / Pengiriman') {
-      setComplaintProduct(PRODUCT_OPTIONS[0]);
+    if (
+      (catId === 'pelayanan' || catId === 'pengiriman') &&
+      !selectedProductIds.includes('layanan-pasang-kirim')
+    ) {
+      const layananDef = COMPLAINT_PRODUCT_ITEMS.find((p) => p.id === 'layanan-pasang-kirim');
+      if (layananDef) {
+        setSelectedConfigs((prev) =>
+          prev['layanan-pasang-kirim']
+            ? prev
+            : { ...prev, 'layanan-pasang-kirim': getDefaultConfigForItem(layananDef) }
+        );
+      }
+      setSelectedProductIds((prev) => [...prev, 'layanan-pasang-kirim']);
     }
     setSubmittedTicket(null);
-  };
-
-  const processFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    setPhotoError('');
-
-    const remainingSlots = MAX_PHOTOS - proofPhotos.length;
-    if (remainingSlots <= 0) {
-      setPhotoError(`Maksimal ${MAX_PHOTOS} foto bukti dapat dilampirkan per komplain.`);
-      return;
-    }
-
-    const incoming = Array.from(fileList).slice(0, remainingSlots);
-    const validFiles: File[] = [];
-    for (const file of incoming) {
-      if (!file.type.startsWith('image/')) {
-        setPhotoError('Hanya file gambar (JPG, PNG, WEBP) yang dapat diunggah.');
-        continue;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        setPhotoError('Ukuran maksimal per foto adalah 10 MB.');
-        continue;
-      }
-      validFiles.push(file);
-    }
-
-    if (validFiles.length === 0) return;
-
-    try {
-      const processed = await Promise.all(validFiles.map(compressImageToDataUrl));
-      setProofPhotos((prev) => [...prev, ...processed].slice(0, MAX_PHOTOS));
-    } catch {
-      setPhotoError('Sebagian foto gagal diproses. Silakan pilih ulang gambar.');
-    }
-  };
-
-  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    processFiles(e.target.files);
-    e.target.value = '';
-  };
-
-  const handleDropPhotos = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDraggingPhoto(false);
-    processFiles(e.dataTransfer.files);
-  };
-
-  const handleRemovePhoto = (id: string) => {
-    setProofPhotos((prev) => prev.filter((p) => p.id !== id));
-    setPhotoError('');
   };
 
   const handleComplaintSubmit = (e: FormEvent) => {
@@ -382,12 +833,23 @@ export function ContactPage() {
     const categoryObj =
       COMPLAINT_CATEGORIES.find((c) => c.id === complaintCategory) ?? COMPLAINT_CATEGORIES[0];
 
-    const photoSummaryLine =
-      proofPhotos.length > 0
-        ? `${proofPhotos.length} foto bukti dilampirkan (${proofPhotos
-            .map((p) => p.name)
-            .join(', ')}) — foto dikirim langsung di chat WA ini`
-        : 'Belum ada foto diunggah di formulir (bisa menyusul di chat WA)';
+    const productSummaryText =
+      evaluatedSelectedProducts.length > 0
+        ? evaluatedSelectedProducts.map((item) => item.name).join(', ')
+        : 'Keluhan umum / belum mencentang produk';
+
+    const detailedProductLines =
+      evaluatedSelectedProducts.length > 0
+        ? evaluatedSelectedProducts
+            .map((item) => {
+              const specs: string[] = [];
+              if (item.selectedSize) specs.push(item.selectedSize);
+              if (item.selectedMaterial) specs.push(`Bahan ${item.selectedMaterial}`);
+              if (item.estimatedPrice) specs.push(`Est. ${formatRupiah(item.estimatedPrice)}`);
+              return `  • ${item.name}${specs.length > 0 ? `\n    ${specs.join(' | ')}` : ''}`;
+            })
+            .join('\n')
+        : '  - Keluhan umum / belum mencentang produk';
 
     const whatsappText =
       `*PUSAT KOMPLAIN & RESOLUSI CS — KAVANA TERPAL*\n` +
@@ -396,10 +858,13 @@ export function ContactPage() {
       `Tanggal Pengajuan  : ${formatReadableDate(complaintDate)}\n` +
       `Tanggal Beli/Terima: ${purchaseDate ? formatReadableDate(purchaseDate) : '-'}\n` +
       `--------------------------------\n` +
-      `*KATEGORI & ALASAN KOMPLAIN*\n` +
-      `Kategori Komplain  : ${categoryObj.label}\n` +
+      `*PRODUK & KATEGORI KOMPLAIN*\n` +
+      `Produk Dipilih     :\n${detailedProductLines}\n` +
+      (selectedEstimatedTotal > 0
+        ? `Est. Nilai Produk  : ${formatRupiah(selectedEstimatedTotal)}\n`
+        : '') +
+      `Bagian Keluhan     : ${categoryObj.label}\n` +
       `Alasan Spesifik    : ${complaintReason}\n` +
-      `Produk / Layanan   : ${complaintProduct}\n` +
       `Solusi Diinginkan  : ${resolutionType}\n` +
       (serviceRating > 0 ? `Penilaian Awal     : ${serviceRating}/5 Bintang\n` : '') +
       `--------------------------------\n` +
@@ -409,38 +874,44 @@ export function ContactPage() {
       `Alamat / Kota      : ${complainantAddress.trim() || '-'}\n` +
       `No. Struk / Nota   : ${receiptCode.trim() || '-'}\n` +
       `--------------------------------\n` +
-      `*URAIAN & BUKTI FOTO*\n` +
-      `Keluhan Detail     : ${complaintDetail.trim()}\n` +
-      `Bukti Foto Produk  : ${photoSummaryLine}\n` +
+      `*URAIAN KELUHAN*\n` +
+      `${complaintDetail.trim()}\n` +
       `================================\n` +
       `Mohon bantuannya tim CS Kavana Terpal untuk pengecekan dan tindak lanjut tiket #${ticketCode}. Terima kasih.`;
 
     const newTicket: SubmittedComplaintTicket = {
       ticketCode,
-      submittedAt: now.toLocaleTimeString('id-ID', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      }) + ' WIB',
+      submittedAt:
+        now.toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }) + ' WIB',
       complaintDate: formatReadableDate(complaintDate),
       purchaseDate: purchaseDate ? formatReadableDate(purchaseDate) : '-',
       categoryLabel: categoryObj.label,
       reason: complaintReason,
       resolution: resolutionType,
-      productName: complaintProduct,
+      productName: productSummaryText,
+      selectedProducts: evaluatedSelectedProducts,
+      estimatedTotal: selectedEstimatedTotal > 0 ? selectedEstimatedTotal : undefined,
       rating: serviceRating,
+      status: 'Menunggu',
       customerName: complainantName.trim(),
       customerPhone: complainantPhone.trim(),
       customerAddress: complainantAddress.trim() || '-',
       receiptCode: receiptCode.trim() || '-',
       detail: complaintDetail.trim(),
-      photos: proofPhotos,
       whatsappText,
     };
 
     setSubmittedTicket(newTicket);
-    setTicketHistory((prev) => [newTicket, ...prev].slice(0, 5));
+    setTicketHistory((prev) => [newTicket, ...prev].slice(0, 200));
     setCopiedTicketText(false);
+    showArchiveNotice(
+      'success',
+      `Tiket #${newTicket.ticketCode} tersimpan permanen di arsip web lengkap dengan gambar produk.`
+    );
   };
 
   const handleCopyTicket = async (text: string) => {
@@ -456,8 +927,8 @@ export function ContactPage() {
   const handleResetComplaintForm = () => {
     setSubmittedTicket(null);
     setComplaintDetail('');
-    setProofPhotos([]);
-    setPhotoError('');
+    setSelectedProductIds([]);
+    setSelectedConfigs({});
     setServiceRating(0);
     setComplaintError('');
   };
@@ -507,8 +978,8 @@ export function ContactPage() {
             transition={{ duration: 0.45, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
             className="copy-water-hover mt-2 font-sans text-base font-normal leading-relaxed text-slate-700"
           >
-            Ajukan komplain produk, kelengkapan, pelayanan, maupun pengiriman lengkap dengan unggah
-            foto bukti pelanggan atau konsultasi pemesanan langsung ke tim resmi kami.
+            Centang produk atau layanan yang ingin dikomplain, pilih bagian keluhan, lalu kirim
+            tiket laporan langsung ke tim CS resmi kami.
           </motion.p>
         </div>
 
@@ -539,7 +1010,7 @@ export function ContactPage() {
 
               <p className="mt-3 font-sans text-xs leading-relaxed text-sky-100/95 sm:text-sm">
                 Punya kendala produk terpal, kelengkapan kurang, pengalaman pelayanan, atau paket
-                pengiriman? Unggah foto bukti dan pilih solusi yang Anda inginkan langsung di sini.
+                pengiriman? Tinggal centang produk terkait dan pilih solusi yang Anda inginkan.
               </p>
 
               <div className="mt-4 space-y-2 rounded-xl bg-white/10 p-3.5 text-xs text-sky-100">
@@ -741,10 +1212,8 @@ export function ContactPage() {
                             Pengajuan Komplain #{submittedTicket.ticketCode} Berhasil Dibuat
                           </div>
                           <p className="mt-1 font-sans text-xs leading-relaxed text-emerald-900">
-                            Kirim laporan ini ke WhatsApp CS Kavana Terpal.{' '}
-                            {submittedTicket.photos.length > 0
-                              ? 'Jangan lupa lampirkan kembali foto bukti produk yang sudah Anda pilih langsung di ruang chat WhatsApp.'
-                              : 'Anda juga dapat menyertakan foto atau video tambahan saat chat dengan CS.'}
+                            Kirim laporan ini ke WhatsApp CS Kavana Terpal. Tim kami akan segera
+                            meninjau tiket dan memberikan solusi terbaik dalam 1×24 jam.
                           </p>
                         </div>
                       </div>
@@ -765,7 +1234,7 @@ export function ContactPage() {
                           2
                         </div>
                         <div className="font-display text-[11px] font-semibold text-[#0284C7]">
-                          Cek Foto &amp; CS
+                          Tinjauan CS
                         </div>
                       </div>
                       <div className="space-y-1 opacity-70">
@@ -834,32 +1303,58 @@ export function ContactPage() {
                         )}
                       </div>
 
-                      {submittedTicket.photos.length > 0 && (
-                        <div>
-                          <div className="font-display text-xs font-bold uppercase tracking-wider text-[#0284C7]">
-                            Bukti Foto Produk dari Pelanggan ({submittedTicket.photos.length} Foto)
-                          </div>
-                          <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                            {submittedTicket.photos.map((photo, idx) => (
-                              <button
-                                key={photo.id}
-                                type="button"
-                                onClick={() => setLightboxPhoto(photo)}
-                                className="group relative aspect-square overflow-hidden rounded-xl border border-[#96C3F0] bg-white text-left cursor-pointer"
-                              >
-                                <img
-                                  src={photo.dataUrl}
-                                  alt={`Bukti foto komplain ${idx + 1}: ${photo.name}`}
-                                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                                />
-                                <span className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#062A56]/75 text-white">
-                                  <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                      {submittedTicket.selectedProducts &&
+                        submittedTicket.selectedProducts.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-display text-xs font-bold uppercase tracking-wider text-[#0284C7]">
+                                Produk &amp; Spesifikasi yang Dikomplain ({submittedTicket.selectedProducts.length})
+                              </span>
+                              {submittedTicket.estimatedTotal && submittedTicket.estimatedTotal > 0 && (
+                                <span className="font-display text-xs font-bold tabular-nums text-[#094382]">
+                                  Est. Total: {formatRupiah(submittedTicket.estimatedTotal)}
                                 </span>
-                              </button>
-                            ))}
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 gap-2">
+                              {submittedTicket.selectedProducts.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="flex items-center justify-between gap-3 rounded-xl border border-[#CBE3FA] bg-white p-2.5"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2.5">
+                                    <img
+                                      src={item.image}
+                                      alt={item.name}
+                                      referrerPolicy="no-referrer"
+                                      className="h-12 w-12 shrink-0 rounded-lg object-cover border border-sky-100"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate font-display text-xs font-bold text-[#062A56]">
+                                        {item.name}
+                                      </div>
+                                      {(item.selectedSize || item.selectedMaterial) && (
+                                        <div className="mt-0.5 font-sans text-[11px] font-medium text-slate-600">
+                                          {[item.selectedSize, item.selectedMaterial ? `Bahan ${item.selectedMaterial}` : null]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </div>
+                                      )}
+                                      {!item.selectedSize && !item.selectedMaterial && (
+                                        <div className="font-sans text-[11px] text-slate-500">
+                                          {item.priceLabel}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 text-right font-display text-xs font-bold tabular-nums text-[#094382]">
+                                    {item.estimatedPrice ? formatRupiah(item.estimatedPrice) : item.priceLabel}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
                     </div>
 
                     <div className="space-y-2.5">
@@ -875,7 +1370,13 @@ export function ContactPage() {
                         <span>Kirim Laporan Komplain ke WhatsApp CS</span>
                       </a>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="rounded-lg border border-sky-200 bg-sky-50/90 px-3.5 py-2.5 font-sans text-[11px] leading-relaxed text-[#062A56]">
+                        <strong>Info Penting:</strong> Walaupun di WhatsApp hanya terkirim teks,{' '}
+                        <strong>seluruh gambar produk, ukuran, bahan, dan komentar Anda tetap tersimpan</strong>{' '}
+                        di arsip riwayat halaman ini dan dapat diunduh sebagai dokumen resmi kapan saja.
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                         <button
                           type="button"
                           onClick={() => handleCopyTicket(submittedTicket.whatsappText)}
@@ -884,14 +1385,30 @@ export function ContactPage() {
                           {copiedTicketText ? (
                             <>
                               <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                              <span>Teks Komplain Tersalin</span>
+                              <span>Tersalin</span>
                             </>
                           ) : (
                             <>
                               <Copy className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
-                              <span>Salin Teks Komplain</span>
+                              <span>Salin Teks</span>
                             </>
                           )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleExportDocument(
+                              'pdf',
+                              [submittedTicket],
+                              `Tiket-${submittedTicket.ticketCode}-Kavana-Terpal`
+                            )
+                          }
+                          disabled={isExportingDoc !== null}
+                          className="btn-water inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[#0284C7] bg-[#EFF7FF] px-4 py-2 font-display text-xs font-semibold text-[#094382] hover:bg-[#DCEEFF] cursor-pointer disabled:opacity-60"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isExportingDoc === 'pdf' ? 'Menyiapkan PDF...' : 'Unduh PDF + Foto'}</span>
                         </button>
 
                         <button
@@ -899,21 +1416,25 @@ export function ContactPage() {
                           onClick={handleResetComplaintForm}
                           className="btn-water min-h-10 rounded-full border border-[#96C3F0] bg-white px-4 py-2 font-display text-xs font-semibold text-[#062A56] hover:bg-[#EBF6FF] cursor-pointer"
                         >
-                          Buat Pengajuan Komplain Baru
+                          Komplain Baru
                         </button>
                       </div>
                     </div>
                   </div>
                 ) : (
-                  /* Formulir Pusat Komplain ala Shopee */
+                  /* Formulir Komplain Praktis dengan Checklist Produk Bergambar */
                   <div>
                     <h2 className="water-heading-sharp text-xl font-bold tracking-tight">
-                      Pusat Komplain Produk, Pelayanan &amp; Pengiriman
+                      Formulir Komplain &amp; Layanan Pelanggan
                     </h2>
                     <p className="copy-water-hover mt-1 font-sans text-sm font-normal leading-relaxed text-slate-600">
-                      Pilih kategori kendala, alasan spesifik, unggah foto produk/paket yang
-                      bermasalah, dan tentukan solusi yang Anda inginkan.
+                      Setiap laporan tercatat dengan nomor tiket resmi &amp; langsung ditinjau
+                      pengelola workshop Kavana Terpal.
                     </p>
+                    <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#7CC4FA] bg-[#EFF7FF] px-3 py-1 font-display text-[11px] font-bold uppercase tracking-wider text-[#094382]">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                      <span>Garansi Respon 1×24 Jam</span>
+                    </div>
 
                     <form onSubmit={handleComplaintSubmit} className="mt-6 space-y-5">
                       {complaintError && (
@@ -923,10 +1444,266 @@ export function ContactPage() {
                         </div>
                       )}
 
-                      {/* 1. Kategori Komplain ala Shopee */}
+                      {/* 1. Checklist Produk Bergambar + Pilih Ukuran & Bahan */}
+                      <div className="rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-display text-xs font-bold text-[#062A56] sm:text-[13px]">
+                            <Package className="h-4 w-4 text-[#0284C7] shrink-0" aria-hidden="true" />
+                            <span>1. Klik Produk yang Ingin Dikomplain (Bisa Pilih Lebih dari Satu)</span>
+                          </span>
+                          {selectedProductIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={clearAllSelectedProducts}
+                              className="font-display text-xs font-semibold text-[#0284C7] hover:text-red-600 transition-colors cursor-pointer"
+                            >
+                              Hapus Pilihan ({selectedProductIds.length})
+                            </button>
+                          )}
+                        </div>
+
+                        <p className="font-sans text-[11px] leading-relaxed text-slate-600">
+                          Gambar mewakili bentuk &amp; paket kolam. Harga tampil sebagai rentang katalog—setelah
+                          produk dicentang, Anda bisa memilih <strong>ukuran &amp; bahan</strong> langsung di bawahnya.
+                        </p>
+
+                        {/* Filter Kategori Produk */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {PICKER_CATEGORIES.map((cat) => {
+                            const active = pickerCategory === cat;
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => setPickerCategory(cat)}
+                                className={`min-h-8 rounded-full border px-3 py-1 font-display text-xs font-semibold transition-colors cursor-pointer ${
+                                  active
+                                    ? 'border-[#062A56] bg-[#062A56] text-white'
+                                    : 'border-[#CBE3FA] bg-white text-[#062A56] hover:border-[#0284C7]'
+                                }`}
+                              >
+                                {cat === 'Semua' ? 'Semua Produk' : cat}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Grid Kartu Produk 2 Kolom dengan Foto, Rentang Harga & Checkbox */}
+                        <div className="max-h-72 overflow-y-auto pr-1">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {filteredPickerItems.map((item) => {
+                              const checked = selectedProductIds.includes(item.id);
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={checked}
+                                  onClick={() => toggleProductSelection(item.id)}
+                                  className={`group flex items-center justify-between gap-2.5 rounded-xl border p-2 text-left transition-all cursor-pointer ${
+                                    checked
+                                      ? 'border-[#094382] bg-[#DCEEFF] ring-1 ring-[#094382]/25'
+                                      : 'border-[#CBE3FA] bg-white hover:border-[#0284C7]'
+                                  }`}
+                                >
+                                  <div className="flex min-w-0 items-center gap-2.5">
+                                    <img
+                                      src={item.image}
+                                      alt={item.name}
+                                      referrerPolicy="no-referrer"
+                                      className="h-13 w-13 shrink-0 rounded-lg border border-sky-100 object-cover"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate font-display text-xs font-bold text-[#062A56]">
+                                        {item.name}
+                                      </div>
+                                      <div className="mt-0.5 truncate font-sans text-[10px] text-slate-500">
+                                        {item.subtitle}
+                                      </div>
+                                      <div className="mt-0.5 font-display text-[11px] font-semibold tabular-nums text-[#094382]">
+                                        {item.priceLabel}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <span
+                                    aria-hidden="true"
+                                    className={`mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                                      checked
+                                        ? 'border-[#094382] bg-[#094382] text-white'
+                                        : 'border-slate-300 bg-white group-hover:border-[#0284C7]'
+                                    }`}
+                                  >
+                                    {checked && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Lapis 2: Rincian Ukuran & Bahan Otomatis untuk Produk yang Dicentang */}
+                        {selectedProductItems.length > 0 && (
+                          <div className="space-y-2.5 border-t border-[#CBE3FA] pt-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-display text-xs font-bold text-emerald-700">
+                                Detail Produk Dipilih ({selectedProductItems.length}) — Atur Ukuran &amp; Bahan
+                              </span>
+                              <span className="font-sans text-[11px] text-slate-500">
+                                Harga otomatis mengikuti pilihan
+                              </span>
+                            </div>
+
+                            <div className="space-y-2">
+                              {selectedProductItems.map((item) => {
+                                const config = selectedConfigs[item.id] ?? getDefaultConfigForItem(item);
+                                const sizeOptions = getSizeOptionsForItem(item);
+                                const evaluated = evaluatedSelectedProducts.find((e) => e.id === item.id);
+                                const availableMaterials = item.allowedMaterialIds
+                                  ? MATERIAL_SPECS.filter((m) => item.allowedMaterialIds?.includes(m.id))
+                                  : [];
+                                const isCustomSize = config.sizeId === 'custom';
+
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="rounded-xl border border-[#96C3F0] bg-white p-3 space-y-2.5 shadow-xs"
+                                  >
+                                    <div className="flex items-start justify-between gap-2.5">
+                                      <div className="flex min-w-0 items-center gap-2.5">
+                                        <img
+                                          src={item.image}
+                                          alt={item.name}
+                                          referrerPolicy="no-referrer"
+                                          className="h-10 w-10 shrink-0 rounded-lg border border-sky-100 object-cover"
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="truncate font-display text-xs font-bold text-[#062A56]">
+                                            {item.name}
+                                          </div>
+                                          <div className="font-sans text-[11px] font-medium tabular-nums text-[#094382]">
+                                            {evaluated?.estimatedPrice
+                                              ? `Est. ${formatRupiah(evaluated.estimatedPrice)}`
+                                              : item.priceLabel}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleProductSelection(item.id)}
+                                        aria-label={`Hapus ${item.name}`}
+                                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-500 transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                      >
+                                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    </div>
+
+                                    <div
+                                      className={`grid grid-cols-1 gap-2 ${
+                                        availableMaterials.length > 0 ? 'sm:grid-cols-2' : ''
+                                      }`}
+                                    >
+                                      <div>
+                                        <label
+                                          htmlFor={`comp-size-${item.id}`}
+                                          className="block font-sans text-[11px] font-medium text-slate-600"
+                                        >
+                                          {item.configKind === 'layanan'
+                                            ? 'Jenis Layanan'
+                                            : item.configKind === 'komponen'
+                                              ? 'Ukuran Kolam Terkait'
+                                              : 'Ukuran Produk'}
+                                        </label>
+                                        <select
+                                          id={`comp-size-${item.id}`}
+                                          value={config.sizeId}
+                                          onChange={(e) =>
+                                            updateSelectedConfig(item.id, { sizeId: e.target.value })
+                                          }
+                                          className="mt-1 min-h-9 w-full rounded-lg border border-[#A8CEF5] bg-[#F8FBFF] px-2.5 font-sans text-xs font-medium text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                                        >
+                                          {sizeOptions.map((opt) => (
+                                            <option key={opt.id} value={opt.id}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+
+                                      {availableMaterials.length > 0 && (
+                                        <div>
+                                          <label
+                                            htmlFor={`comp-mat-${item.id}`}
+                                            className="block font-sans text-[11px] font-medium text-slate-600"
+                                          >
+                                            Jenis Bahan Terpal
+                                          </label>
+                                          <select
+                                            id={`comp-mat-${item.id}`}
+                                            value={config.materialId ?? item.defaultMaterialId ?? availableMaterials[0].id}
+                                            onChange={(e) =>
+                                              updateSelectedConfig(item.id, { materialId: e.target.value })
+                                            }
+                                            className="mt-1 min-h-9 w-full rounded-lg border border-[#A8CEF5] bg-[#F8FBFF] px-2.5 font-sans text-xs font-medium text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                                          >
+                                            {availableMaterials.map((mat) => (
+                                              <option key={mat.id} value={mat.id}>
+                                                {mat.shortName} · {formatRupiah(mat.pricePerSqm)}/m²
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {isCustomSize && (
+                                      <div>
+                                        <input
+                                          type="text"
+                                          value={config.customSizeText ?? ''}
+                                          onChange={(e) =>
+                                            updateSelectedConfig(item.id, {
+                                              customSizeText: e.target.value,
+                                            })
+                                          }
+                                          placeholder={
+                                            item.configKind === 'layanan'
+                                              ? 'Tuliskan detail layanan yang dimaksud...'
+                                              : 'Tuliskan ukuran custom (contoh: 2.5 × 3.5 × 0.8 m)'
+                                          }
+                                          className="min-h-9 w-full rounded-lg border border-[#A8CEF5] bg-white px-2.5 font-sans text-xs text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {selectedEstimatedTotal > 0 && (
+                              <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-[#CBE3FA] bg-[#EFF7FF] px-3 py-2">
+                                <div>
+                                  <span className="font-display text-xs font-bold text-[#062A56]">
+                                    Acuan Nilai Produk Dipilih
+                                  </span>
+                                  <span className="ml-1.5 font-sans text-[10px] text-slate-500">
+                                    (estimasi harga katalog standar)
+                                  </span>
+                                </div>
+                                <span className="font-display text-sm font-extrabold tabular-nums text-[#094382]">
+                                  {formatRupiah(selectedEstimatedTotal)}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2. Pilih Bagian Keluhan (Produk, Pelayanan & Lainnya) */}
                       <div>
                         <span className="block font-display text-xs font-bold uppercase tracking-wider text-[#062A56]">
-                          1. Pilih Kategori Komplain *
+                          2. Pilih Bagian Keluhan (Produk, Pelayanan &amp; Lainnya) *
                         </span>
                         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                           {COMPLAINT_CATEGORIES.map((cat) => {
@@ -964,11 +1741,11 @@ export function ContactPage() {
                         </div>
                       </div>
 
-                      {/* 2. Alasan Spesifik & Solusi yang Diinginkan */}
+                      {/* Alasan Spesifik & Solusi yang Diinginkan */}
                       <div className="rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-4 space-y-4">
                         <div>
                           <span className="block font-display text-xs font-bold uppercase tracking-wider text-[#094382]">
-                            2. Pilih Alasan Kendala Spesifik *
+                            Pilih Alasan Kendala Spesifik *
                           </span>
                           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {activeReasons.map((reason) => {
@@ -991,161 +1768,33 @@ export function ContactPage() {
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <div>
-                            <label
-                              htmlFor="comp-product"
-                              className="block font-sans text-xs font-medium text-slate-700"
-                            >
-                              Produk / Bagian Terkait *
-                            </label>
-                            <select
-                              id="comp-product"
-                              value={complaintProduct}
-                              onChange={(e) => setComplaintProduct(e.target.value)}
-                              className="mt-1 min-h-10 w-full rounded-lg border border-[#A8CEF5] bg-white px-3 font-sans text-sm font-normal text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
-                            >
-                              {PRODUCT_OPTIONS.map((prod) => (
-                                <option key={prod} value={prod}>
-                                  {prod}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label
-                              htmlFor="comp-resolution"
-                              className="block font-sans text-xs font-medium text-slate-700"
-                            >
-                              Solusi yang Diajukan *
-                            </label>
-                            <select
-                              id="comp-resolution"
-                              value={resolutionType}
-                              onChange={(e) => setResolutionType(e.target.value)}
-                              className="mt-1 min-h-10 w-full rounded-lg border border-[#A8CEF5] bg-white px-3 font-sans text-sm font-normal text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
-                            >
-                              {RESOLUTION_OPTIONS.map((res) => (
-                                <option key={res} value={res}>
-                                  {res}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 3. Unggah Foto Produk / Paket dari Pelanggan */}
-                      <div className="rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 font-display text-xs font-bold uppercase tracking-wider text-[#094382]">
-                            <Camera className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
-                            <span>3. Tambah Foto Produk yang Dikomplain (Oleh Pelanggan)</span>
-                          </span>
-                          <span className="font-mono text-[11px] font-semibold tabular-nums text-[#0284C7]">
-                            {proofPhotos.length} / {MAX_PHOTOS} Foto
-                          </span>
-                        </div>
-
-                        <div
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            setIsDraggingPhoto(true);
-                          }}
-                          onDragLeave={() => setIsDraggingPhoto(false)}
-                          onDrop={handleDropPhotos}
-                          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
-                            isDraggingPhoto
-                              ? 'border-[#0284C7] bg-[#E0F2FE]'
-                              : 'border-[#96C3F0] bg-white hover:border-[#0284C7]'
-                          }`}
-                        >
-                          <Upload className="h-6 w-6 text-[#0284C7]" aria-hidden="true" />
-                          <p className="mt-2 font-display text-xs font-semibold text-[#062A56]">
-                            Tarik &amp; letakkan foto di sini atau pilih dari galeri HP / komputer
-                          </p>
-                          <p className="mt-0.5 font-sans text-[11px] text-slate-500">
-                            Unggah foto bagian rembes, ukuran, resi paket, atau kondisi terpal (Maks.{' '}
-                            {MAX_PHOTOS} foto, JPG/PNG/WEBP).
-                          </p>
-
-                          <input
-                            ref={fileInputRef}
-                            id="comp-photo-upload"
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            onChange={handleFileInputChange}
-                            className="sr-only"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            disabled={proofPhotos.length >= MAX_PHOTOS}
-                            className="btn-water mt-3 inline-flex min-h-10 items-center gap-2 rounded-full border border-[#094382] bg-[#F2F8FF] px-4 py-1.5 font-display text-xs font-semibold text-[#094382] hover:bg-[#DCEEFF] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                        <div>
+                          <label
+                            htmlFor="comp-resolution"
+                            className="block font-sans text-xs font-medium text-slate-700"
                           >
-                            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>
-                              {proofPhotos.length >= MAX_PHOTOS
-                                ? 'Batas 4 Foto Tercapai'
-                                : 'Pilih / Tambah Foto Produk'}
-                            </span>
-                          </button>
-                        </div>
-
-                        {photoError && (
-                          <p className="font-sans text-xs font-medium text-red-700">{photoError}</p>
-                        )}
-
-                        {proofPhotos.length > 0 && (
-                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                            {proofPhotos.map((photo, idx) => (
-                              <div
-                                key={photo.id}
-                                className="overflow-hidden rounded-xl border border-[#96C3F0] bg-white shadow-xs"
-                              >
-                                <div className="relative aspect-square bg-slate-100">
-                                  <button
-                                    type="button"
-                                    onClick={() => setLightboxPhoto(photo)}
-                                    aria-label={`Perbesar foto ${photo.name}`}
-                                    className="block h-full w-full cursor-pointer"
-                                  >
-                                    <img
-                                      src={photo.dataUrl}
-                                      alt={`Foto produk komplain ${idx + 1}`}
-                                      className="h-full w-full object-cover"
-                                    />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemovePhoto(photo.id)}
-                                    aria-label={`Hapus foto ${photo.name}`}
-                                    className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-red-600/90 text-white hover:bg-red-700 cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                                <div className="p-2">
-                                  <div className="truncate font-sans text-[11px] font-medium text-[#062A56]">
-                                    {photo.name}
-                                  </div>
-                                  <div className="font-mono text-[10px] tabular-nums text-slate-500">
-                                    {photo.sizeLabel}
-                                  </div>
-                                </div>
-                              </div>
+                            Solusi yang Diajukan *
+                          </label>
+                          <select
+                            id="comp-resolution"
+                            value={resolutionType}
+                            onChange={(e) => setResolutionType(e.target.value)}
+                            className="mt-1 min-h-10 w-full rounded-lg border border-[#A8CEF5] bg-white px-3 font-sans text-sm font-normal text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                          >
+                            {RESOLUTION_OPTIONS.map((res) => (
+                              <option key={res} value={res}>
+                                {res}
+                              </option>
                             ))}
-                          </div>
-                        )}
+                          </select>
+                        </div>
                       </div>
 
-                      {/* 4. Tanggal, Identitas Pelanggan, Penilaian & Uraian */}
+                      {/* 3. Tanggal, Identitas Pelanggan, Penilaian & Uraian */}
                       <div className="rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-4 space-y-3.5">
                         <span className="flex items-center gap-1.5 font-display text-xs font-bold uppercase tracking-wider text-[#094382]">
                           <Calendar className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
-                          <span>4. Tanggal, Identitas &amp; Uraian Keluhan</span>
+                          <span>3. Tanggal, Identitas &amp; Uraian Keluhan</span>
                         </span>
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1313,57 +1962,467 @@ export function ContactPage() {
                   </div>
                 )}
 
-                {/* Riwayat Komplain Diajukan Pelanggan */}
-                {ticketHistory.length > 0 && (
-                  <div className="mt-8 border-t border-[#CBE3FA] pt-6">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-sm font-bold uppercase tracking-wide text-[#062A56]">
-                        Riwayat Pengajuan Komplain Anda
+                {/* Arsip Riwayat Komplain Bergambar & Pusat Unduh Dokumen Salinan */}
+                <div className="mt-8 border-t border-[#CBE3FA] pt-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-wide text-[#062A56]">
+                        <Archive className="h-4 w-4 text-[#0284C7]" aria-hidden="true" />
+                        <span>Riwayat Komplain Bergambar &amp; Dokumen Salinan</span>
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setTicketHistory([])}
-                        className="font-sans text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
-                      >
-                        Bersihkan Riwayat
-                      </button>
+                      <p className="mt-0.5 font-sans text-[11px] leading-relaxed text-slate-600">
+                        Semua gambar produk, ukuran, bahan, dan komentar pembeli tetap tersimpan di web
+                        ini walau WhatsApp hanya menerima teks. Simpan dokumen salinan kapan saja.
+                      </p>
                     </div>
 
-                    <div className="mt-3 space-y-2.5">
-                      {ticketHistory.map((item) => (
-                        <div
-                          key={item.ticketCode}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-3.5 text-xs"
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={restoreInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={handleRestoreBackupFile}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => restoreInputRef.current?.click()}
+                        className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[#96C3F0] bg-white px-3 py-1 font-display text-[11px] font-semibold text-[#062A56] hover:bg-[#EFF7FF] cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                        <span>Pulihkan Arsip (.json)</span>
+                      </button>
+
+                      {ticketHistory.length > 0 && !confirmClearAll && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearAll(true)}
+                          className="font-sans text-xs font-medium text-slate-500 hover:text-red-600 cursor-pointer"
                         >
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold tabular-nums text-[#094382]">
-                                #{item.ticketCode}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-semibold text-[#062A56]">
-                                {item.categoryLabel}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-slate-600">{item.complaintDate}</span>
-                            </div>
-                            <div className="mt-0.5 text-slate-600">
-                              {item.reason} ({item.photos.length} foto bukti)
-                            </div>
+                          Bersihkan
+                        </button>
+                      )}
+                      {confirmClearAll && (
+                        <div className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-[11px]">
+                          <span className="font-semibold text-red-700">Hapus semua?</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTicketHistory([]);
+                              setConfirmClearAll(false);
+                              showArchiveNotice('success', 'Seluruh riwayat lokal telah dibersihkan.');
+                            }}
+                            className="font-bold text-red-700 underline cursor-pointer"
+                          >
+                            Ya
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearAll(false)}
+                            className="font-medium text-slate-600 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {archiveNotice && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 font-sans text-xs font-medium ${
+                        archiveNotice.type === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-red-200 bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {archiveNotice.text}
+                    </div>
+                  )}
+
+                  {ticketHistory.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#96C3F0] bg-[#F8FBFF] p-5 text-center">
+                      <Archive className="mx-auto h-6 w-6 text-[#0284C7]/70" aria-hidden="true" />
+                      <p className="mt-2 font-display text-xs font-bold text-[#062A56]">
+                        Belum ada komplain tersimpan di browser ini
+                      </p>
+                      <p className="mt-1 font-sans text-[11px] leading-relaxed text-slate-600">
+                        Setiap komplain yang dikirim lewat formulir di atas akan otomatis muncul di sini
+                        lengkap dengan gambar produk &amp; komentar pembeli, lalu bisa diunduh ke Excel,
+                        Word, PDF/Cetak, maupun file teks.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Ringkasan Statistik Arsip */}
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-xl border border-[#CBE3FA] bg-[#EFF7FF] px-3 py-2 text-center">
+                          <div className="font-sans text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                            Total Laporan
                           </div>
+                          <div className="font-display text-base font-extrabold tabular-nums text-[#062A56]">
+                            {archiveSummary.total}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center">
+                          <div className="font-sans text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+                            Menunggu / Proses
+                          </div>
+                          <div className="font-display text-base font-extrabold tabular-nums text-amber-800">
+                            {archiveSummary.pending} / {archiveSummary.processing}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-center">
+                          <div className="font-sans text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                            Selesai
+                          </div>
+                          <div className="font-display text-base font-extrabold tabular-nums text-emerald-800">
+                            {archiveSummary.done}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#CBE3FA] bg-white px-3 py-2 text-center">
+                          <div className="font-sans text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                            Rata-rata Rating
+                          </div>
+                          <div className="font-display text-base font-extrabold tabular-nums text-[#094382]">
+                            {archiveSummary.avgRating}
+                            {archiveSummary.ratedCount > 0 ? '/5' : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Panel Unduh Dokumen Salinan Komentar Pembeli */}
+                      <div className="rounded-xl border border-[#96C3F0] bg-gradient-to-br from-[#EFF7FF] to-white p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-display text-xs font-bold text-[#062A56]">
+                            <FileDown className="h-4 w-4 text-[#0284C7]" aria-hidden="true" />
+                            <span>Unduh Dokumen Salinan ({filteredTicketHistory.length} laporan tampil)</span>
+                          </span>
+                          <span className="font-sans text-[10px] text-slate-500">
+                            File PDF &amp; Word otomatis menyertakan gambar produk
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                          <button
+                            type="button"
+                            disabled={isExportingDoc !== null}
+                            onClick={() => handleExportDocument('pdf', filteredTicketHistory)}
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[#0284C7] bg-[#094382] px-2.5 py-1.5 font-display text-[11px] font-bold text-white hover:bg-[#062A56] cursor-pointer disabled:opacity-60"
+                          >
+                            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{isExportingDoc === 'pdf' ? 'Membuat PDF...' : 'Unduh PDF'}</span>
+                          </button>
 
                           <button
                             type="button"
-                            onClick={() => setSubmittedTicket(item)}
-                            className="rounded-full border border-[#96C3F0] bg-white px-3.5 py-1.5 font-display text-xs font-semibold text-[#094382] hover:bg-[#E0F2FE] cursor-pointer"
+                            disabled={isExportingDoc !== null}
+                            onClick={() => handleExportDocument('xlsx', filteredTicketHistory)}
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-400 bg-emerald-600 px-2.5 py-1.5 font-display text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
                           >
-                            Lihat Detail &amp; WA
+                            <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{isExportingDoc === 'xlsx' ? 'Menyiapkan...' : 'Excel (.xlsx)'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isExportingDoc !== null}
+                            onClick={() => handleExportDocument('doc', filteredTicketHistory)}
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[#094382]/30 bg-white px-2.5 py-1.5 font-display text-[11px] font-bold text-[#094382] hover:bg-[#EBF6FF] cursor-pointer disabled:opacity-60"
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{isExportingDoc === 'doc' ? 'Menyiapkan...' : 'Word (.doc)'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isExportingDoc !== null}
+                            onClick={() => handleExportDocument('txt', filteredTicketHistory)}
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-display text-[11px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Arsip .txt</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isExportingDoc !== null}
+                            onClick={() => handleExportDocument('json', ticketHistory)}
+                            className="col-span-2 inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[#CBE3FA] bg-[#F8FBFF] px-2.5 py-1.5 font-display text-[11px] font-bold text-[#062A56] hover:bg-[#DCEEFF] cursor-pointer sm:col-span-1 disabled:opacity-60"
+                          >
+                            <Archive className="h-3.5 w-3.5 shrink-0 text-[#0284C7]" aria-hidden="true" />
+                            <span>Backup .json</span>
                           </button>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                      </div>
+
+                      {/* Pencarian & Filter Riwayat */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <div className="relative sm:col-span-2">
+                          <Search
+                            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="text"
+                            value={archiveSearch}
+                            onChange={(e) => setArchiveSearch(e.target.value)}
+                            placeholder="Cari nama pembeli, no. tiket, produk, atau komentar..."
+                            className="min-h-9 w-full rounded-lg border border-[#A8CEF5] bg-white pl-8 pr-3 font-sans text-xs text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                          />
+                        </div>
+
+                        <select
+                          aria-label="Filter kategori riwayat komplain"
+                          value={archiveCategoryFilter}
+                          onChange={(e) => setArchiveCategoryFilter(e.target.value)}
+                          className="min-h-9 w-full rounded-lg border border-[#A8CEF5] bg-white px-2.5 font-sans text-xs font-medium text-[#062A56] focus:border-[#094382] focus:outline-none focus:ring-2 focus:ring-[#094382]/20"
+                        >
+                          <option value="Semua">Semua Bagian Keluhan</option>
+                          {COMPLAINT_CATEGORIES.map((cat) => (
+                            <option key={cat.id} value={cat.label}>
+                              {cat.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Daftar Kartu Riwayat Komplain dengan Gambar Produk Tersimpan */}
+                      {filteredTicketHistory.length === 0 ? (
+                        <div className="rounded-xl border border-[#CBE3FA] bg-[#F8FBFF] p-4 text-center font-sans text-xs text-slate-600">
+                          Tidak ada riwayat komplain yang cocok dengan pencarian Anda.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {filteredTicketHistory.map((item) => {
+                            const status = item.status ?? 'Menunggu';
+                            const isExpanded = expandedTicketCode === item.ticketCode;
+                            const statusBadgeClass =
+                              status === 'Selesai'
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : status === 'Diproses'
+                                  ? 'border-sky-300 bg-sky-50 text-sky-800'
+                                  : 'border-amber-300 bg-amber-50 text-amber-800';
+
+                            return (
+                              <div
+                                key={item.ticketCode}
+                                className="rounded-xl border border-[#96C3F0] bg-[#F8FBFF] p-3.5 text-xs space-y-2.5"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono font-bold tabular-nums text-[#094382]">
+                                        #{item.ticketCode}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-semibold text-[#062A56]">
+                                        {item.categoryLabel}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-slate-600">
+                                        {item.complaintDate}
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 font-sans text-[11px] font-medium text-slate-700">
+                                      {item.customerName} ({item.customerPhone}) · {item.reason}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2">
+                                    <select
+                                      aria-label={`Status tiket ${item.ticketCode}`}
+                                      value={status}
+                                      onChange={(e) =>
+                                        handleUpdateTicketStatus(
+                                          item.ticketCode,
+                                          e.target.value as ComplaintTicketStatus
+                                        )
+                                      }
+                                      className={`rounded-full border px-2.5 py-0.5 font-display text-[10px] font-bold cursor-pointer focus:outline-none ${statusBadgeClass}`}
+                                    >
+                                      <option value="Menunggu">Menunggu</option>
+                                      <option value="Diproses">Diproses</option>
+                                      <option value="Selesai">Selesai</option>
+                                    </select>
+
+                                    {item.rating > 0 && (
+                                      <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-200 bg-white px-2 py-0.5 font-display text-[10px] font-bold tabular-nums text-amber-600">
+                                        <Star className="h-3 w-3" fill="currentColor" aria-hidden="true" />
+                                        {item.rating}/5
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Komentar Pembeli Selalu Terlihat */}
+                                <div className="rounded-lg border border-sky-100 bg-white px-3 py-2 text-slate-700 leading-relaxed">
+                                  &ldquo;{item.detail}&rdquo;
+                                </div>
+
+                                {/* Strip Gambar Produk Tersimpan di Web */}
+                                {item.selectedProducts && item.selectedProducts.length > 0 && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {item.selectedProducts.map((prod) => (
+                                      <div
+                                        key={`${item.ticketCode}-${prod.id}`}
+                                        className="flex items-center gap-2 rounded-lg border border-[#CBE3FA] bg-white p-1.5 pr-2.5 max-w-full"
+                                      >
+                                        <img
+                                          src={prod.image}
+                                          alt={prod.name}
+                                          referrerPolicy="no-referrer"
+                                          className="h-10 w-10 shrink-0 rounded-md border border-sky-100 object-cover"
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="truncate font-display text-[11px] font-bold text-[#062A56]">
+                                            {prod.name}
+                                          </div>
+                                          <div className="truncate font-sans text-[10px] text-slate-500">
+                                            {[
+                                              prod.selectedSize,
+                                              prod.selectedMaterial
+                                                ? prod.selectedMaterial.split(' (')[0]
+                                                : null,
+                                              prod.estimatedPrice
+                                                ? formatRupiah(prod.estimatedPrice)
+                                                : prod.priceLabel,
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Rincian Tambahan (Expandable) */}
+                                {isExpanded && (
+                                  <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg border border-[#CBE3FA] bg-white p-3 text-[11px] sm:grid-cols-2">
+                                    <div>
+                                      <dt className="text-slate-500">Tgl Beli / Terima</dt>
+                                      <dd className="font-semibold text-[#062A56]">{item.purchaseDate}</dd>
+                                    </div>
+                                    <div>
+                                      <dt className="text-slate-500">Waktu Kirim</dt>
+                                      <dd className="font-semibold text-[#062A56]">{item.submittedAt}</dd>
+                                    </div>
+                                    <div>
+                                      <dt className="text-slate-500">Alamat / Kota</dt>
+                                      <dd className="font-medium text-[#062A56]">{item.customerAddress}</dd>
+                                    </div>
+                                    <div>
+                                      <dt className="text-slate-500">No. Struk / Nota</dt>
+                                      <dd className="font-medium text-[#062A56]">{item.receiptCode}</dd>
+                                    </div>
+                                    <div className="sm:col-span-2">
+                                      <dt className="text-slate-500">Solusi Diajukan</dt>
+                                      <dd className="font-semibold text-[#094382]">{item.resolution}</dd>
+                                    </div>
+                                  </dl>
+                                )}
+
+                                {/* Baris Aksi */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTicketCode(isExpanded ? null : item.ticketCode)
+                                    }
+                                    className="inline-flex items-center gap-1 font-display text-[11px] font-semibold text-[#0284C7] hover:text-[#062A56] cursor-pointer"
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>Ringkas</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>Rincian Lengkap</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isExportingDoc !== null}
+                                      onClick={() =>
+                                        handleExportDocument(
+                                          'pdf',
+                                          [item],
+                                          `Tiket-${item.ticketCode}-Kavana-Terpal`
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full border border-[#CBE3FA] bg-white px-2.5 py-1 font-display text-[11px] font-semibold text-[#062A56] hover:bg-[#EFF7FF] cursor-pointer disabled:opacity-60"
+                                    >
+                                      <Download className="h-3 w-3 text-[#0284C7]" aria-hidden="true" />
+                                      <span>PDF</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isExportingDoc !== null}
+                                      onClick={() =>
+                                        handleExportDocument(
+                                          'xlsx',
+                                          [item],
+                                          `Tiket-${item.ticketCode}-Kavana-Terpal`
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-1 font-display text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer disabled:opacity-60"
+                                    >
+                                      <FileSpreadsheet className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                      <span>Excel</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setSubmittedTicket(item)}
+                                      className="rounded-full border border-[#96C3F0] bg-white px-3 py-1 font-display text-[11px] font-semibold text-[#094382] hover:bg-[#E0F2FE] cursor-pointer"
+                                    >
+                                      Buka Tiket &amp; WA
+                                    </button>
+
+                                    {confirmDeleteCode === item.ticketCode ? (
+                                      <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px]">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteTicket(item.ticketCode)}
+                                          className="font-bold text-red-700 underline cursor-pointer"
+                                        >
+                                          Hapus
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteCode(null)}
+                                          className="text-slate-600 cursor-pointer"
+                                        >
+                                          Batal
+                                        </button>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        aria-label={`Hapus tiket ${item.ticketCode}`}
+                                        onClick={() => setConfirmDeleteCode(item.ticketCode)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="mt-6">
@@ -1505,43 +2564,6 @@ export function ContactPage() {
           </motion.div>
         </div>
       </div>
-
-      {/* Lightbox Pratinjau Foto Bukti Pelanggan */}
-      {lightboxPhoto && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#041D3D]/80 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Pratinjau foto ${lightboxPhoto.name}`}
-          onClick={() => setLightboxPhoto(null)}
-        >
-          <div
-            className="relative max-h-[90vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[#7CC4FA] bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div className="truncate font-display text-sm font-semibold text-[#062A56]">
-                {lightboxPhoto.name}
-              </div>
-              <button
-                type="button"
-                onClick={() => setLightboxPhoto(null)}
-                aria-label="Tutup pratinjau foto"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-[#062A56] cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="bg-slate-950 p-2">
-              <img
-                src={lightboxPhoto.dataUrl}
-                alt={lightboxPhoto.name}
-                className="mx-auto max-h-[72vh] w-auto object-contain"
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 }

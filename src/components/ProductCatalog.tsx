@@ -20,6 +20,7 @@ import {
 } from '../data/catalog';
 import { PageId } from '../types/navigation';
 import { HomeBrandVideo } from './HomeBrandVideo';
+import { ProductVisualMatrix } from './ProductVisualMatrix';
 import { ShowcaseReel } from './ShowcaseReel';
 
 interface ProductCatalogProps {
@@ -258,7 +259,7 @@ export function ProductCatalog({
                         onError={() =>
                           setFailedImages((prev) => ({ ...prev, [product.id]: true }))
                         }
-                        className="h-full w-full object-cover contrast-[1.06] saturate-[1.12] transition-transform duration-300 group-hover:scale-[1.04]"
+                        className="photo-calibrated h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                       />
                     ) : (
                       <div className="flex h-full w-full flex-col items-center justify-center bg-[#E8F2FC] p-6 text-center">
@@ -355,6 +356,12 @@ export function ProductCatalog({
             })}
           </div>
         )}
+
+        <ProductVisualMatrix
+          selectedCategory={selectedCategory}
+          onSelectProduct={onSelectProduct}
+          onOpenInCalculator={onOpenInCalculator}
+        />
 
         <HomeBrandVideo variant="produk" onNavigate={onNavigate} />
 

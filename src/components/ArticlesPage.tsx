@@ -153,7 +153,7 @@ export function ArticlesPage({ onNavigate }: ArticlesPageProps) {
                     onError={() =>
                       setFailedImages((prev) => ({ ...prev, [activeArticle.id]: true }))
                     }
-                    className="h-full w-full object-cover contrast-[1.04] saturate-[1.08]"
+                    className="photo-calibrated h-full w-full object-cover"
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center p-8 text-center font-display text-lg font-semibold text-[#062A56]">
@@ -574,7 +574,7 @@ export function ArticlesPage({ onNavigate }: ArticlesPageProps) {
                         onError={() =>
                           setFailedImages((prev) => ({ ...prev, [leadArticle.id]: true }))
                         }
-                        className="h-full w-full object-cover contrast-[1.04] saturate-[1.08]"
+                        className="photo-calibrated h-full w-full object-cover"
                       />
                     ) : (
                       <div className="flex h-full min-h-[260px] items-center justify-center p-6 text-center font-display text-lg font-semibold text-[#062A56]">
@@ -660,7 +660,7 @@ export function ArticlesPage({ onNavigate }: ArticlesPageProps) {
                             onError={() =>
                               setFailedImages((prev) => ({ ...prev, [art.id]: true }))
                             }
-                            className="h-full w-full object-cover contrast-[1.04] saturate-[1.08] transition-transform duration-300 group-hover:scale-[1.03]"
+                            className="photo-calibrated h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         ) : (
                           <div className="flex h-full items-center justify-center p-6 text-center font-display text-base font-semibold text-[#062A56]">

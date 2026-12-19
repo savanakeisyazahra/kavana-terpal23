@@ -84,7 +84,7 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
                   alt="Instalasi kolam bioflok beratap paranet dan polikarbonat hasil produksi Kavana Terpal Solo"
                   referrerPolicy="no-referrer"
                   onError={() => setImgError(true)}
-                  className="h-full w-full object-cover contrast-[1.06] saturate-[1.12] transition-transform duration-500 hover:scale-[1.03]"
+                  className="photo-calibrated h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
                 />
               ) : (
                 <div className="flex h-full min-h-[300px] items-center justify-center p-8 text-center font-display font-bold text-[#062A56]">

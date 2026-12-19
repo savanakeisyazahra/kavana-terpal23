@@ -126,7 +126,7 @@ export function ShowcaseReel({ onOpenInCalculator }: ShowcaseReelProps) {
             src={activeRef.image}
             alt={activeRef.alt}
             referrerPolicy="no-referrer"
-            className="h-full w-full object-cover contrast-[1.05] saturate-[1.08] transition-all duration-300"
+            className="photo-calibrated h-full w-full object-cover transition-all duration-300"
           />
         </div>
       </div>

@@ -149,7 +149,7 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
                     alt={item.alt}
                     referrerPolicy="no-referrer"
                     onError={() => setFailedImages((prev) => ({ ...prev, [item.id]: true }))}
-                    className="h-full w-full object-cover contrast-[1.06] saturate-[1.12] transition-transform duration-300 group-hover:scale-[1.04]"
+                    className="photo-calibrated h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center p-6 text-center font-display font-semibold text-[#062A56]">
