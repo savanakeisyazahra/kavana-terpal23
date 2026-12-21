@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { AboutPage } from './components/AboutPage';
+import { AdminOrdersPage } from './components/AdminOrdersPage';
 import { ArticlesPage } from './components/ArticlesPage';
 import { CartDrawer } from './components/CartDrawer';
 import { ContactPage } from './components/ContactPage';
@@ -29,6 +30,7 @@ const VALID_PAGES: PageId[] = [
   'tentang',
   'galeri',
   'kontak',
+  'admin',
 ];
 
 function getInitialPageFromHash(): PageId {
@@ -205,6 +207,8 @@ export default function App() {
             {activePage === 'galeri' && <GalleryPage onNavigate={navigateTo} />}
 
             {activePage === 'kontak' && <ContactPage />}
+
+            {activePage === 'admin' && <AdminOrdersPage onNavigate={navigateTo} />}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -229,6 +233,10 @@ export default function App() {
         onUpdateQty={updateCartQuantity}
         onRemoveItem={removeCartItem}
         onClearCart={clearCart}
+        onOpenAdmin={() => {
+          setIsCartOpen(false);
+          navigateTo('admin');
+        }}
       />
     </div>
   );

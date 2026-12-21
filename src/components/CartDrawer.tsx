@@ -25,6 +25,10 @@ import {
   WORKSHOP_ADDRESS,
   formatRupiah,
 } from '../data/catalog';
+import {
+  appendAdminOrders,
+  createAdminOrdersFromReceipt,
+} from '../utils/adminOrderStore';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -33,6 +37,7 @@ interface CartDrawerProps {
   onUpdateQty: (cartItemId: string, delta: number) => void;
   onRemoveItem: (cartItemId: string) => void;
   onClearCart: () => void;
+  onOpenAdmin?: () => void;
 }
 
 interface ReceiptItemSnapshot {
@@ -146,6 +151,7 @@ export function CartDrawer({
   onUpdateQty,
   onRemoveItem,
   onClearCart,
+  onOpenAdmin,
 }: CartDrawerProps) {
   const [orderDate, setOrderDate] = useState<string>(getTodayIsoDate);
   const [orderTime, setOrderTime] = useState<string>(getCurrentTimeInput);
@@ -325,6 +331,23 @@ export function CartDrawer({
       estimatedPrepNote,
       summaryText,
     });
+
+    const orderRecords = createAdminOrdersFromReceipt({
+      receiptNumber,
+      orderDateIso: orderDate,
+      customerName: customerName.trim(),
+      phone: phone.trim(),
+      address: address.trim(),
+      districtCity: districtCity.trim(),
+      paymentMethod,
+      dpAmount,
+      shippingService,
+      notes: notes.trim(),
+      items: itemSnapshots,
+    });
+    appendAdminOrders(orderRecords);
+    window.dispatchEvent(new Event('kavana-orders-updated'));
+
     onClearCart();
   };
 
@@ -415,9 +438,22 @@ export function CartDrawer({
                   </span>
                 </div>
                 <p className="mt-1.5 font-sans text-xs font-normal leading-relaxed text-emerald-900">
-                  Nota resmi seperti pembelian di toko sudah tersusun lengkap. Klik kirim agar data
-                  otomatis masuk ke WhatsApp Kavana Terpal ({WHATSAPP_DISPLAY}).
+                  Nota resmi seperti pembelian di toko sudah tersusun lengkap dan otomatis tercatat
+                  di <strong className="font-semibold">Rekap Admin (.xlsx)</strong>. Klik kirim agar
+                  data masuk ke WhatsApp Kavana Terpal ({WHATSAPP_DISPLAY}).
                 </p>
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmation(null);
+                      onOpenAdmin();
+                    }}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-white px-3 py-1 font-display text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <span>Lihat di Rekap Admin &amp; Excel</span>
+                  </button>
+                )}
               </div>
 
               {/* Tampilan Struk Toko Fisik / Digital Lengkap */}

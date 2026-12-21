@@ -123,6 +123,7 @@ export function Footer({ onNavigate }: FooterProps) {
                   { id: 'tentang', label: 'Tentang Kami' },
                   { id: 'galeri', label: 'Galeri' },
                   { id: 'kontak', label: 'Kontak' },
+                  { id: 'admin', label: 'Rekap Admin' },
                 ] as { id: PageId; label: string }[]
               ).map((item) => (
                 <button

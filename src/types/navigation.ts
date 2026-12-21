@@ -5,4 +5,5 @@ export type PageId =
   | 'artikel'
   | 'tentang'
   | 'galeri'
-  | 'kontak';
+  | 'kontak'
+  | 'admin';
